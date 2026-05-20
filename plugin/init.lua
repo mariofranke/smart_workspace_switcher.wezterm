@@ -14,10 +14,16 @@ local is_windows = string.find(wezterm.target_triple, "windows") ~= nil
 
 ---@class public_module
 ---@field zoxide_path string
+---@field use_wsl boolean
+---@field wsl_distro string
+---@field wsl_shell string
 ---@field choices {get_zoxide_elements: (fun(choices: InputSelector_choices, opts: choice_opts?): InputSelector_choices), get_workspace_elements: (fun(choices: InputSelector_choices): (InputSelector_choices, workspace_ids))}
 ---@field workspace_formatter fun(label: string): string
 local pub = {
 	zoxide_path = "zoxide",
+	use_wsl = false,
+	wsl_distro = "Ubuntu",
+	wsl_shell = "bash",
 	choices = {},
 	workspace_formatter = function(label)
 		return wezterm.format({
@@ -28,10 +34,20 @@ local pub = {
 
 ---@param cmd string
 ---@return string
+---@param path string
+---@return string
+local function format_display_path(path)
+	return path:gsub("^/home/[^/]+", "~")
+end
+
 local run_child_process = function(cmd)
 	local process_args = { os.getenv("SHELL"), "-c", cmd }
 	if is_windows then
-		process_args = { "cmd", "/c", cmd }
+		if pub.use_wsl then
+			process_args = { "wsl", "-d", pub.wsl_distro, "--", pub.wsl_shell, "-lc", cmd }
+		else
+			process_args = { "cmd", "/c", cmd }
+		end
 	end
 	local success, stdout, stderr = wezterm.run_child_process(process_args)
 
@@ -66,12 +82,19 @@ function pub.choices.get_zoxide_elements(choice_table, opts)
 	local stdout = run_child_process(pub.zoxide_path .. " query -l " .. (opts.extra_args or ""))
 
 	for _, path in ipairs(wezterm.split_by_newlines(stdout)) do
-		local updated_path = string.gsub(path, wezterm.home_dir, "~")
-		if not opts.workspace_ids[updated_path] then
-			table.insert(choice_table, {
-				id = path,
-				label = updated_path,
-			})
+		if path ~= "" then
+			local display_path
+			if is_windows and pub.use_wsl then
+				display_path = format_display_path(path)
+			else
+				display_path = string.gsub(path, wezterm.home_dir, "~")
+			end
+			if not opts.workspace_ids[display_path] then
+				table.insert(choice_table, {
+					id = path,
+					label = display_path,
+				})
+			end
 		end
 	end
 	return choice_table
@@ -120,13 +143,14 @@ end
 ---@param path string
 ---@param label_path string
 local function zoxide_chosen(window, pane, path, label_path)
+	local spawn_cmd = { label = "Workspace: " .. label_path, cwd = path }
+	if is_windows and pub.use_wsl then
+		spawn_cmd = { label = "Workspace: " .. label_path, args = { "wsl.exe", "--cd", path } }
+	end
 	window:perform_action(
 		act.SwitchToWorkspace({
 			name = label_path,
-			spawn = {
-				label = "Workspace: " .. label_path,
-				cwd = path,
-			},
+			spawn = spawn_cmd,
 		}),
 		pane
 	)
@@ -136,7 +160,6 @@ local function zoxide_chosen(window, pane, path, label_path)
 		path,
 		label_path
 	)
-	-- increment zoxide path score
 	run_child_process(pub.zoxide_path .. " add " .. path)
 end
 
